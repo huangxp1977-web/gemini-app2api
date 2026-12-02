@@ -550,6 +550,18 @@ test('Carbon routing leaves confirmed Free, Plus and Pro accounts out unless ver
   for (const model of ['__proto__', 'constructor', 'prototype']) assert.equal(modelRoutingAllowed({ subscription: official(1) }, model), true);
 });
 
+test('admin confirmation excludes only Neon and preserves other model availability', async t => {
+  const f = await fixture({ accountCount: 2, allowFailover: false });
+  t.after(f.close);
+  const before = f.app.pool.available('gemini-neon').map(a => a.id);
+  assert.ok(before.includes('acc-0'));
+  const response = await f.request('/admin/api/accounts/acc-0/model-ineligibility', { method: 'POST', headers: { Cookie: f.cookie, Origin: f.base, 'X-CSRF-Token': f.csrf }, body: { model: 'gemini-neon', evidence: { code: 'MODEL_DOWNGRADE_REJECTED', confirmedDowngrade: true } } });
+  assert.equal(response.status, 200);
+  assert.equal(f.app.pool.available('gemini-neon').some(a => a.id === 'acc-0'), false);
+  assert.equal(f.app.pool.available('gemini-carbon').some(a => a.id === 'acc-0'), true);
+  assert.equal(f.app.pool.available('gemini-hydrogen').some(a => a.id === 'acc-0'), true);
+});
+
 test('Pool and HTTP keep Carbon off confirmed Free/Plus/Pro accounts, route it to Ultra, and record mode 8 with Carbon attribution', async t => {
   const f = await fixture({ accountCount: 2, allowFailover: false });
   t.after(f.close);

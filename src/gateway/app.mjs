@@ -923,6 +923,18 @@ export function createGateway({
         }
         const quotaJob = p.match(/^\/admin\/api\/accounts\/quota-refresh\/(quota_refresh_[a-f0-9-]{36})$/);
         if (quotaJob && req.method === 'GET') return json(res, { job: quotaRefreshJobs.get(quotaJob[1]) });
+        const confirmIneligibility = p.match(/^\/admin\/api\/accounts\/([a-zA-Z0-9_-]+)\/model-ineligibility$/);
+        if (confirmIneligibility && req.method === "POST") {
+          const input = await readJson(req, 4096);
+          if (req.aborted || res.destroyed) return;
+          only(input, ["model", "evidence"]);
+          const model = protocol.canonicalModel(input.model);
+          if (model !== "gemini-neon") throw fault("UNSUPPORTED_MODEL");
+          if (!input.evidence || input.evidence.confirmedDowngrade !== true || input.evidence.code !== "MODEL_DOWNGRADE_REJECTED") throw fault("INVALID_CONFIRMATION_EVIDENCE");
+          accounts.recordConfirmedModelIneligibility(confirmIneligibility[1], model, input.evidence);
+          auditEvent("account.model_ineligibility.confirmed", confirmIneligibility[1]);
+          return json(res, { ok: true, model });
+        }
         if (req.method === "POST" && p === "/admin/api/accounts/login") {
           const b = await readJson(req, 4096);
           if (req.aborted || res.destroyed) return;

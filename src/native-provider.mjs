@@ -311,11 +311,6 @@ export class NativeDirectProvider {
 
   async runNativeTool(accountId, body, onDelta, context) {
     const timeoutMs = context.timeoutMs ?? this.timeoutMs;
-    const confirmedDowngrade = () => {
-      const error = protocolError('MODEL_DOWNGRADE_REJECTED', 502);
-      if (context.confirmedModelIneligibility === true) error.nativeEvidence = { confirmedModelIneligibility: true };
-      throw error;
-    };
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600000) fail('INVALID_TIMEOUT', 400);
     const isYoutube = body.native_youtube === true;
     // Dynamic import avoids initialization recursion; diagnostic's inner turn has no native_search/native_youtube flag.

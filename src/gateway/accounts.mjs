@@ -226,7 +226,7 @@ export class Accounts {
     const account = this.record(id), previous = account.providerStates;
     account.providerStates = {
       ...previous,
-      [model]: { state: "confirmed_ineligible", checkedAt: now, code: "MODEL_DOWNGRADE_REJECTED" },
+      [model]: { state: "confirmed_ineligible", checkedAt: now, errorCode: "MODEL_DOWNGRADE_REJECTED" },
     };
     try { this.store.save(); }
     catch (error) { account.providerStates = previous; throw error; }
