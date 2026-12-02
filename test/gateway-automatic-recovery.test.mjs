@@ -1519,6 +1519,24 @@ test('pure refactored units: selectIdleDeadline, planRetry, wirePhase/attemptDis
     lastTextProgressAt: 5_000,
     lastGenerationProgressAt: 9_900,
   }, now), { kind: 'post_complete', ms: 500 });
+  // A stale thought anchor must not make an awaiting optional-tool deadline unbounded.
+  const staleProgress = selectIdleDeadline({
+    verified: true, hasLiveToolError: false, hasClosedToolError: false,
+    modelComplete: false, hasText: true, hasLiveCalls: false, streamingTool: false,
+    cleanOutput: true, awaitingOptionalTool: true,
+    postOutputIdleMs: 15_000, postOutputToolIdleMs: 45_000,
+    lastTextProgressAt: null, lastGenerationProgressAt: null,
+  }, now);
+  assert.equal(staleProgress.kind, 'post_output');
+  assert.equal(Number.isFinite(staleProgress.ms), true);
+  assert.equal(staleProgress.ms, 45_000);
+  const staleComplete = selectIdleDeadline({
+    verified: true, hasLiveToolError: false, hasClosedToolError: false,
+    modelComplete: true, modelCompleteAt: null, postCompleteGraceMs: 2_000,
+    hasText: true, hasLiveCalls: false, streamingTool: false, cleanOutput: true,
+    lastTextProgressAt: null, lastGenerationProgressAt: null,
+  }, now);
+  assert.deepEqual(staleComplete, { kind: 'post_complete', ms: 2_000 });
   // Pre-text frames carrying modelComplete=true with empty text (hasText: false) MUST NOT arm
   // the 2s post_complete kill switch; Gemini App emits field 9=1 on intermediate pre-text frames.
   assert.deepEqual(selectIdleDeadline({

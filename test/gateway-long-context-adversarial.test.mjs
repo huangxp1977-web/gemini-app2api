@@ -941,6 +941,82 @@ test('Issue #9: thought growth + one-shot rebase extend awaitingOptionalTool saf
   assert.ok(elapsedComplete < 350, `thoughts after modelComplete must not delay postCompleteGraceMs, took ${elapsedComplete}ms`);
 });
 
+test('progress-aware idle diagnostics distinguish thought growth, duplicate frames, and incomplete tool fences', async t => {
+  const f = await fixture({ accountCount: 2, allowFailover: false, allowAutomaticRecovery: false });
+  t.after(f.close);
+
+  // Thought-only growth is real generation progress: pauses longer than the old text idle
+  // deadline must not cancel before the final SVG-like answer arrives.
+  f.app.provider.postOutputIdleMs = 35;
+  f.app.provider.postOutputToolIdleMs = 90;
+  f.app.provider.openTurn = () => ({
+    events: (async function* () {
+      yield { type: 'frame', bytes: makeNativeFrame('', { complete: false, thoughtText: 'plan-1' }) };
+      await new Promise(r => setTimeout(r, 55));
+      yield { type: 'frame', bytes: makeNativeFrame('', { complete: false, thoughtText: 'plan-1 expanded' }) };
+      await new Promise(r => setTimeout(r, 55));
+      yield { type: 'frame', bytes: makeNativeFrame('<svg>complete synthetic chart</svg>', { complete: true }) };
+      yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+    })(),
+    cancel() { throw Error('thought growth was cancelled early'); },
+  });
+  const growing = await f.api('/v1/chat/completions', {
+    method: 'POST',
+    body: { model: 'gemini-argon', messages: [{ role: 'user', content: 'Draw a chart' }], stream: false },
+  });
+  assert.equal(growing.status, 200);
+  assert.equal((await growing.json()).choices[0].message.content, '<svg>complete synthetic chart</svg>');
+
+  // Identical snapshots are not progress and must remain bounded by the no-progress idle.
+  f.app.provider.postOutputIdleMs = 45;
+  let duplicateCancelled = false, releaseDuplicates;
+  f.app.provider.openTurn = () => ({
+    events: (async function* () {
+      const frame = makeNativeFrame('stalled answer', { complete: false });
+      yield { type: 'frame', bytes: frame };
+      for (let i = 0; i < 20; i++) {
+        await new Promise(r => setTimeout(r, 15));
+        yield { type: 'frame', bytes: frame };
+      }
+      yield { type: 'end', httpStatus: 200, grpcStatus: 0 };
+    })(),
+    cancel() { duplicateCancelled = true; releaseDuplicates?.(); },
+  });
+  const duplicateStarted = Date.now();
+  const duplicate = await f.api('/v1/chat/completions', {
+    method: 'POST',
+    body: { model: 'gemini-argon', messages: [{ role: 'user', content: 'Stall' }], stream: true },
+  });
+  const duplicateWire = await duplicate.text();
+  assert.equal(duplicate.status, 200);
+  assert.equal(duplicateCancelled, true);
+  assert.ok(Date.now() - duplicateStarted < 350, 'duplicate frames must not extend no-progress timeout');
+  assert.match(duplicateWire, /stalled answer/);
+
+  // An open tool fence followed by silence may finish incompletely, but must never release a call.
+  f.app.provider.postToolIdleMs = 45;
+  let fenceCancelled = false, releaseFence;
+  f.app.provider.openTurn = () => ({
+    events: (async function* () {
+      yield { type: 'frame', bytes: makeNativeFrame('```tool_call\\n{"name":"read","arguments":', { complete: false }) };
+      await new Promise(resolve => { releaseFence = resolve; });
+    })(),
+    cancel() { fenceCancelled = true; releaseFence?.(); },
+  });
+  const fenceRequest = f.api('/v1/chat/completions', {
+    method: 'POST',
+    body: { model: 'gemini-argon', messages: [{ role: 'user', content: 'Read a file' }], tools: PI_SHAPED_TOOLS, stream: true },
+  });
+  const fence = await Promise.race([
+    fenceRequest,
+    new Promise((_, reject) => setTimeout(() => reject(Error('incomplete tool fence exceeded bounded timeout')), 500)),
+  ]);
+  const fenceWire = await fence.text();
+  assert.equal(fence.status, 200);
+  assert.equal(fenceCancelled, true);
+  assert.doesNotMatch(fenceWire, /"finish_reason":"tool_calls"/);
+});
+
 test('Issue #9: review-hardening invariants (empty completed hang, postOutputIdleMs:null disable, !incremental stream:false/postToolIdleStall order & sink error)', async t => {
   const f = await fixture({ accountCount: 2, allowFailover: false, allowAutomaticRecovery: false });
   t.after(f.close);

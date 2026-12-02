@@ -115,6 +115,39 @@ test('frame metadata keeps only fixed-layer field shapes and bounded protocol en
   assert.equal(bounded.truncated, true);
 });
 
+test('timeout diagnostics retain bounded progress ages and timeout kind without private values', async t => {
+  const directory = temporary(t); arm(directory);
+  const trace = new NativeDiagnostic(directory).claim(id());
+  const observer = trace.attempt();
+  observer.event('post_output_idle_timeout', {
+    lastTextProgressAgeMs: 125,
+    lastGenerationProgressAgeMs: 250,
+    timeoutKind: 3,
+    bytes: 64,
+    prompt: 'PRIVATE_PROMPT_SENTINEL',
+    response: 'PRIVATE_RESPONSE_SENTINEL',
+    svg: '<svg>PRIVATE_SVG_SENTINEL</svg>',
+    token: 'PRIVATE_TOKEN_SENTINEL',
+    email: 'PRIVATE_EMAIL_SENTINEL',
+    accountId: 'PRIVATE_ACCOUNT_ID_SENTINEL',
+    negative: -1,
+    oversized: 0x1_0000_0000,
+    stringAge: '999',
+  });
+  trace.finish({ status: 200, providerAttempts: 1 });
+  const report = await result(directory);
+  const event = report.attempts[0].events[0];
+  assert.deepEqual(event, {
+    name: 'post_output_idle_timeout',
+    atMs: event.atMs,
+    lastTextProgressAgeMs: 125,
+    lastGenerationProgressAgeMs: 250,
+    timeoutKind: 3,
+    bytes: 64,
+  });
+  assert.doesNotMatch(JSON.stringify(report), /PRIVATE|prompt|response|svg|token|email|accountId|negative|oversized|stringAge/);
+});
+
 test('attempt/event/frame/report bounds preserve first and last records and exclude arbitrary data', async t => {
   const directory = temporary(t); arm(directory);
   const trace = new NativeDiagnostic(directory).claim(id());
