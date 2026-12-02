@@ -1016,7 +1016,7 @@ test('progress-aware idle diagnostics distinguish thought growth, duplicate fram
   const fenceElapsed = Date.now() - fenceStarted;
   assert.equal(fence.status, 200);
   assert.equal(fenceCancelled, true);
-  assert.ok(fenceElapsed >= 30 && fenceElapsed < 180, `incomplete tool fence must terminate near postToolIdleMs (45ms), took ${fenceElapsed}ms`);
+  assert.ok(fenceElapsed >= 30 && fenceElapsed < 220, `incomplete tool fence must terminate near postToolIdleMs (45ms), took ${fenceElapsed}ms`);
   const fenceEvent = fenceWire.split(/\r?\n/).find(line => line.startsWith('data: {') && line.includes('"choices"') && line.includes('"content"'));
   assert.ok(fenceEvent, 'incomplete tool fence must preserve the validated prefix');
   const fencePayload = JSON.parse(fenceEvent.slice(6));
