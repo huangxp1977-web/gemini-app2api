@@ -39,4 +39,13 @@ No production root cause is claimed; Task 1 diagnosis remained blocked as instru
 - Isolated progress-aware regression: `1 passed, 0 failed`.
 - Existing Issue #9 and limits watchdog tests: `3 passed, 0 failed`.
 - The broader HTTP/2 recovery matrix remains timing-sensitive in this environment when the unclosed valid tool tail is intentionally delayed; this is separate from the isolated progress regression and missing `openai` dependency.
+
+## Operator confirmation follow-up
+
+- Added authenticated admin+CSRF POST `/admin/api/accounts/:id/model-ineligibility`, strictly accepting only canonical `gemini-neon` and confirmed downgrade evidence.
+- End-to-end test passes: confirmation removes only Neon from pool availability while Carbon and Hydrogen remain available.
+- Persisted provider state now uses `errorCode`; account writes retain rollback-on-save-failure behavior.
+- Ordinary `MODEL_DOWNGRADE_REJECTED` remains non-permanent unless the explicit operator confirmation route is used.
+- Targeted subscription tests: `2 passed, 0 failed`.
+- Commit: `f2324dd fix: expose confirmed Neon ineligibility admin action`.
 - The parser now splits actual SSE line boundaries and selects the content event rather than combining multiple SSE events.
