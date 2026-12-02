@@ -296,6 +296,11 @@ export class NativeDirectProvider {
 
   async runNativeTool(accountId, body, onDelta, context) {
     const timeoutMs = context.timeoutMs ?? this.timeoutMs;
+    const confirmedDowngrade = () => {
+      const error = protocolError('MODEL_DOWNGRADE_REJECTED', 502);
+      if (context.confirmedModelIneligibility === true) error.nativeEvidence = { confirmedModelIneligibility: true };
+      throw error;
+    };
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600000) fail('INVALID_TIMEOUT', 400);
     const isYoutube = body.native_youtube === true;
     // Dynamic import avoids initialization recursion; diagnostic's inner turn has no native_search/native_youtube flag.
@@ -376,6 +381,11 @@ export class NativeDirectProvider {
   /** Product callers opt into incremental output; terminal validation still determines completion. */
   async runTurn(accountId, canonicalChatBody, onDelta = () => {}, context = {}) {
     const timeoutMs = context.timeoutMs ?? this.timeoutMs;
+    const confirmedDowngrade = () => {
+      const error = protocolError('MODEL_DOWNGRADE_REJECTED', 502);
+      if (context.confirmedModelIneligibility === true) error.nativeEvidence = { confirmedModelIneligibility: true };
+      throw error;
+    };
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600000) fail('INVALID_TIMEOUT', 400);
     const postCompleteGraceMs = context.postCompleteGraceMs === undefined
       ? this.postCompleteGraceMs
@@ -829,7 +839,7 @@ export class NativeDirectProvider {
           if (downgrade) {
             const quotaCode = quotaDowngradeCode(downgradeReason);
             if (quotaCode) fail(quotaCode, 429);
-            fail('MODEL_DOWNGRADE_REJECTED');
+            confirmedDowngrade();
           }
           if (outputShape.nativeRefusalPresent) fail('NATIVE_RESPONSE_REFUSED', 422);
           let textProgressed = false;
@@ -1016,11 +1026,11 @@ export class NativeDirectProvider {
         }
       }
       phase = 'validate';
-      if (downgrade) fail('MODEL_DOWNGRADE_REJECTED');
+      if (downgrade) confirmedDowngrade();
       if (outputShape.nativeRefusalPresent) fail('NATIVE_RESPONSE_REFUSED', 422);
       if (readExit === 'deferred_tool_error' && liveToolError) {
         if (!modeMatches(observedMode)) fail('MISSING_NATIVE_MODE_EVIDENCE');
-        if (!attributionVerified()) fail('MODEL_DOWNGRADE_REJECTED');
+        if (!attributionVerified()) confirmedDowngrade();
         throw liveToolError;
       }
       if (!ended) fail('INCOMPLETE_NATIVE_RESPONSE');
@@ -1029,7 +1039,7 @@ export class NativeDirectProvider {
       if (ASYNC_DEEP_THINK_PLACEHOLDER_RE.test(rawText)) fail('NATIVE_ASYNC_RESPONSE_UNSUPPORTED', 422);
       if (!modelComplete) fail('INCOMPLETE_NATIVE_RESPONSE');
       if (!modeMatches(observedMode)) fail('MISSING_NATIVE_MODE_EVIDENCE');
-      if (!attributionVerified()) fail('MODEL_DOWNGRADE_REJECTED');
+      if (!attributionVerified()) confirmedDowngrade();
       if (!rawText.trim()) {
         if (outputShape.nativeShareableTextBytes || outputShape.nativeStructuredOutputPresent) fail('NATIVE_OUTPUT_NOT_TEXT', 422);
         emptyResponseReason = rawText.length ? 'whitespace_only' : outputShape.nativeThoughtsPresent ? 'thoughts_only' : 'no_text';
