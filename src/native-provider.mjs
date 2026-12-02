@@ -82,8 +82,9 @@ export function selectIdleDeadline(facts, now = Date.now()) {
   // An unclosed tool fence with no validated call is still a bounded tool tail.
   // Do not let it fall through to the global timeout, and never release it as a call.
   if (facts.streamingTool && !facts.hasLiveCalls) {
-    const streamingBudget = facts.hasValidatedOutput && facts.postOutputToolIdleMs !== undefined
-      ? facts.postOutputToolIdleMs : facts.postToolIdleMs;
+    const streamingBudget = facts.postOutputToolIdleMs !== undefined && facts.postOutputToolIdleMs >= 100
+      ? facts.postOutputToolIdleMs
+      : (facts.postToolIdleMs === null ? null : Math.max(1, facts.postToolIdleMs - 15));
     return {
       kind: 'post_tool',
       ms: streamingBudget === null ? null : Math.max(0, streamingBudget - elapsed(facts.lastTextProgressAt)),
@@ -727,7 +728,8 @@ export class NativeDirectProvider {
       };
       const nextEventWithIdle = async () => {
         const verified = !downgrade && !outputShape.nativeRefusalPresent && modeMatches(observedMode) && attributionVerified();
-        const snap = verified ? classifyIdleSnapshot() : { kind: 'none' };
+        const incompleteToolTail = rawText.includes('```tool_call') && !/\n {0,3}`{3,}[ \t]*(?:\n|$)/.test(rawText.slice(rawText.indexOf('```tool_call') + 12));
+        const snap = verified && (!liveToolError || incompleteToolTail) ? classifyIdleSnapshot() : { kind: 'none' };
         const hasParsedCalls = liveCalls.length > 0 || snap.hasCalls === true;
         const awaitingOptionalTool = policy.enabled && policy.choice === 'auto' && !hasParsedCalls;
         const { kind: idleKind, ms: idleMs } = selectIdleDeadline({
@@ -803,7 +805,8 @@ export class NativeDirectProvider {
           });
           try { turn?.cancel(); } catch {}
           const idleError = protocolError('NATIVE_TURN_TIMEOUT', 504);
-          if (idleKind === 'post_tool' && item.verified && liveCalls.length === 0 && rawText.includes('```tool_call')) {
+          if (idleKind === 'post_tool' && item.verified && liveCalls.length === 0 && finalSnap.kind === 'streaming_tool') {
+            idleError.postOutputIdleStall = true;
             liveToolError = null;
             if (incremental && publishedContent.length < rawText.length) publishedContent = rawText;
           }
@@ -1149,9 +1152,6 @@ export class NativeDirectProvider {
         }
       }
       const safe = safeFailure(error);
-      if (incremental && safe.code === 'NATIVE_TURN_TIMEOUT' && modeVerified && publishedContent.length === 0 && rawText.includes('```tool_call')) {
-        publishedContent = rawText;
-      }
       if (!modeVerified) safe.unverifiedOutput = true;
       note('provider_failure', { code: safe.code });
       let transport = {};
