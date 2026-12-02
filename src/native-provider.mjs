@@ -50,6 +50,11 @@ const PENDING_TOOL_OPEN_RE = /^ {0,3}`{3,}[ \t]*t(?:o(?:o(?:l(?:_(?:c(?:a(?:l(?:
 export function selectIdleDeadline(facts, now = Date.now()) {
   if (!facts?.verified) return { kind: null, ms: null };
   const elapsed = anchor => (anchor !== null && anchor !== undefined ? Math.max(0, now - anchor) : 0);
+  const newestProgress = (...anchors) => anchors.filter(anchor => Number.isFinite(anchor)).reduce((newest, anchor) => Math.max(newest, anchor), -Infinity);
+  const progressAnchor = (...anchors) => {
+    const newest = newestProgress(...anchors);
+    return newest === -Infinity ? null : newest;
+  };
   const completeRemaining = (facts.modelComplete && facts.postCompleteGraceMs !== null)
     ? Math.max(0, facts.postCompleteGraceMs - elapsed(facts.modelCompleteAt))
     : null;
@@ -74,12 +79,22 @@ export function selectIdleDeadline(facts, now = Date.now()) {
       ms: facts.postToolIdleMs === null ? null : Math.max(0, facts.postToolIdleMs - elapsed(facts.lastTextProgressAt)),
     };
   }
+  // An unclosed tool fence with no validated call is still a bounded tool tail.
+  // Do not let it fall through to the global timeout, and never release it as a call.
+  if (facts.streamingTool && !facts.hasLiveCalls) {
+    const streamingBudget = facts.hasValidatedOutput && facts.postOutputToolIdleMs !== undefined
+      ? facts.postOutputToolIdleMs : facts.postToolIdleMs;
+    return {
+      kind: 'post_tool',
+      ms: streamingBudget === null ? null : Math.max(0, streamingBudget - elapsed(facts.lastTextProgressAt)),
+    };
+  }
   if (facts.cleanOutput) {
     if (facts.awaitingOptionalTool) {
       const toolBudgetMs = facts.postOutputToolIdleMs === undefined ? facts.postOutputIdleMs : facts.postOutputToolIdleMs;
       if (toolBudgetMs === null) return { kind: 'post_output', ms: null };
-      const progressAnchor = facts.lastGenerationProgressAt ?? facts.lastTextProgressAt;
-      const idleRemaining = Math.max(0, toolBudgetMs - elapsed(progressAnchor));
+      const outputProgressAnchor = progressAnchor(facts.lastTextProgressAt, facts.lastGenerationProgressAt);
+      const idleRemaining = Math.max(0, toolBudgetMs - elapsed(outputProgressAnchor));
       const maxHoldMs = facts.maxPostOutputThoughtHoldMs;
       const capRemaining = (maxHoldMs !== null && maxHoldMs !== undefined && facts.lastTextProgressAt !== null && facts.lastTextProgressAt !== undefined)
         ? Math.max(0, maxHoldMs - elapsed(facts.lastTextProgressAt))
@@ -690,6 +705,8 @@ export class NativeDirectProvider {
       // only falls back to full probe when a pending closing fence lacks trailing LF or !incremental.
       const classifyIdleSnapshot = () => {
         if (!rawText.trim() || ASYNC_DEEP_THINK_PLACEHOLDER_RE.test(rawText)) return { kind: 'none' };
+        const openTool = rawText.indexOf('```tool_call');
+        if (openTool >= 0 && !/\n {0,3}`{3,}[ \t]*(?:\n|$)/.test(rawText.slice(openTool + 12))) return { kind: 'streaming_tool' };
         if (!liveSplitter) return probeFullRawText();
         const state = liveSplitter.state;
         const lastLf = rawText.lastIndexOf('\n');
@@ -710,14 +727,15 @@ export class NativeDirectProvider {
       };
       const nextEventWithIdle = async () => {
         const verified = !downgrade && !outputShape.nativeRefusalPresent && modeMatches(observedMode) && attributionVerified();
-        const snap = (verified && !liveToolError) ? classifyIdleSnapshot() : { kind: 'none' };
+        const snap = verified ? classifyIdleSnapshot() : { kind: 'none' };
         const hasParsedCalls = liveCalls.length > 0 || snap.hasCalls === true;
         const awaitingOptionalTool = policy.enabled && policy.choice === 'auto' && !hasParsedCalls;
         const { kind: idleKind, ms: idleMs } = selectIdleDeadline({
           verified,
           hasText: rawText.trim().length > 0,
-          hasLiveToolError: Boolean(liveToolError),
+          hasLiveToolError: Boolean(liveToolError) && snap.kind !== 'streaming_tool',
           hasClosedToolError: snap.kind === 'closed_tool_error',
+          hasValidatedOutput: liveContent.trim().length > 0,
           modelComplete,
           hasLiveCalls: hasParsedCalls,
           streamingTool: snap.kind === 'streaming_tool',
@@ -771,13 +789,24 @@ export class NativeDirectProvider {
             break;
           }
           const finalSnap = item.verified ? classifyIdleSnapshot() : { kind: 'none' };
+          const ageSince = progressAt => Number.isFinite(progressAt)
+            ? Math.min(600_000, Math.max(0, Date.now() - progressAt))
+            : undefined;
+          const timeoutKind = idleKind === 'post_tool' ? 1 : idleKind === 'post_output' ? 2 : 0;
           note(`${idleKind}_idle_timeout`, {
+            timeoutKind,
             frames,
             calls: liveCalls.length || (finalSnap.calls?.length ?? 0),
             textBytes: Buffer.byteLength(rawText),
+            lastTextProgressAgeMs: ageSince(lastTextProgressAt),
+            lastGenerationProgressAgeMs: ageSince(lastGenerationProgressAt),
           });
           try { turn?.cancel(); } catch {}
           const idleError = protocolError('NATIVE_TURN_TIMEOUT', 504);
+          if (idleKind === 'post_tool' && item.verified && liveCalls.length === 0 && rawText.includes('```tool_call')) {
+            liveToolError = null;
+            if (incremental && publishedContent.length < rawText.length) publishedContent = rawText;
+          }
           if (idleKind === 'post_tool' && item.verified && (liveCalls.length > 0 || finalSnap.hasCalls === true)) {
             idleError.postToolIdleStall = true;
             if (!incremental && finalSnap.kind === 'clean_output') validatedIdleOutput = finalSnap;
@@ -1120,6 +1149,9 @@ export class NativeDirectProvider {
         }
       }
       const safe = safeFailure(error);
+      if (incremental && safe.code === 'NATIVE_TURN_TIMEOUT' && modeVerified && publishedContent.length === 0 && rawText.includes('```tool_call')) {
+        publishedContent = rawText;
+      }
       if (!modeVerified) safe.unverifiedOutput = true;
       note('provider_failure', { code: safe.code });
       let transport = {};
