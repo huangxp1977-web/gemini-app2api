@@ -46,7 +46,7 @@ export function classifyInterruptEnding({ route, wirePhase, publishedBytes, call
     error,
     publishedBytes,
     callCount,
-    hasVisibleText: content.trim().length > 0 || partialContent.trim().length > 0,
+    hasVisibleText: content.trim().length > 0 || (typeof partialContent === 'string' && partialContent.trim().length > 0),
     prefixBytes: PREFIX_BYTES,
     allowPrefixPartialOnTransport: true,
   });

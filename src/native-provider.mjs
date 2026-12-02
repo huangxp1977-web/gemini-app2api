@@ -82,9 +82,8 @@ export function selectIdleDeadline(facts, now = Date.now()) {
   // An unclosed tool fence with no validated call is still a bounded tool tail.
   // Do not let it fall through to the global timeout, and never release it as a call.
   if (facts.streamingTool && !facts.hasLiveCalls) {
-    const streamingBudget = facts.postOutputToolIdleMs !== undefined && facts.postOutputToolIdleMs >= 100
-      ? facts.postOutputToolIdleMs
-      : (facts.postToolIdleMs === null ? null : Math.max(1, facts.postToolIdleMs - 15));
+    const streamingBudget = facts.hasValidatedOutput && facts.postOutputToolIdleMs !== undefined
+      ? facts.postOutputToolIdleMs : facts.postToolIdleMs;
     return {
       kind: 'post_tool',
       ms: streamingBudget === null ? null : Math.max(0, streamingBudget - elapsed(facts.lastTextProgressAt)),
@@ -474,6 +473,7 @@ export class NativeDirectProvider {
     const requiresNeon = body.model === 'gemini-neon';
     const requiresCarbon = body.model === 'gemini-carbon';
     let rawText = '', frames = 0, received = 0, observedMode = null, observedThinking = null;
+    let boundedIncompleteToolTimeout = false;
     let modelComplete = false, modelCompleteAt = null, lastTextProgressAt = null, lastGenerationProgressAt = null, ended = false, grpc = null, httpStatus = null, downgrade = false, phase = 'auth';
     let thoughtHighWaterBytes = 0, allowThoughtRebase = false;
     let observedFallback = null, downgradeReason = null, observedAttribution = null;
@@ -806,6 +806,7 @@ export class NativeDirectProvider {
           try { turn?.cancel(); } catch {}
           const idleError = protocolError('NATIVE_TURN_TIMEOUT', 504);
           if (idleKind === 'post_tool' && item.verified && liveCalls.length === 0 && finalSnap.kind === 'streaming_tool') {
+            boundedIncompleteToolTimeout = true;
             idleError.postOutputIdleStall = true;
             liveToolError = null;
             if (incremental && publishedContent.length < rawText.length) publishedContent = rawText;
@@ -1152,7 +1153,7 @@ export class NativeDirectProvider {
         }
       }
       const safe = safeFailure(error);
-      if (incremental && safe.code === 'NATIVE_TURN_TIMEOUT' && modeVerified && rawText.includes('```tool_call') && liveCalls.length === 0) {
+      if (incremental && boundedIncompleteToolTimeout && safe.code === 'NATIVE_TURN_TIMEOUT' && modeVerified && rawText.includes('```tool_call') && liveCalls.length === 0) {
         safe.postOutputIdleStall = true;
         safe.partialResult = { ...identity, content: rawText, calls: [], thinkingLevel: observedThinking,
           resolvedModeCategory: observedMode, ...(observedAttribution !== null ? { attribution: observedAttribution } : {}) };

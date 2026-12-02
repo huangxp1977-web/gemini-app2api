@@ -1017,9 +1017,17 @@ test('progress-aware idle diagnostics distinguish thought growth, duplicate fram
   assert.equal(fence.status, 200);
   assert.equal(fenceCancelled, true);
   assert.ok(fenceElapsed >= 30 && fenceElapsed < 220, `incomplete tool fence must terminate near postToolIdleMs (45ms), took ${fenceElapsed}ms`);
-  assert.match(fenceWire, /tool_call\\\\n/);
-  assert.match(fenceWire, /arguments/);
-  assert.match(fenceWire, /NATIVE_TURN_TIMEOUT/);
+  const fencePayloads = fenceWire.split(/\r?\n/)
+    .filter(line => line.startsWith('data: {'))
+    .map(line => JSON.parse(line.slice(6)));
+  const prefixPayload = fencePayloads.find(payload => payload.choices?.[0]?.delta?.content !== undefined);
+  const terminalPayload = fencePayloads.find(payload => payload.incomplete === true);
+  assert.ok(prefixPayload);
+  assert.equal(prefixPayload.choices[0].delta.content, '```tool_call\\n{"name":"read","arguments":');
+  assert.equal(terminalPayload.choices[0].finish_reason, 'stop');
+  assert.equal(terminalPayload.incomplete, true);
+  assert.deepEqual(terminalPayload.incomplete_details, { reason: 'upstream_interrupted', code: 'NATIVE_TURN_TIMEOUT' });
+  assert.equal(terminalPayload.choices[0].delta?.tool_calls, undefined);
   assert.doesNotMatch(fenceWire, /"finish_reason":"tool_calls"/);
 });
 
