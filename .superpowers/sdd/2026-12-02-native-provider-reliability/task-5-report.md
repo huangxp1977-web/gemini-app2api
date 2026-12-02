@@ -35,4 +35,8 @@ No production root cause is claimed; Task 1 diagnosis remained blocked as instru
 - Existing recovery/delivery regressions: `2 passed, 0 failed`.
 - Existing limits watchdog/delivery tests: `2 passed, 0 failed`.
 - Commit: `32478f6 fix: deliver incomplete native output`.
+- Review follow-up removes the undocumented 100ms threshold, gates partial-tail promotion on the bounded incomplete-tool idle timeout marker, makes partial-content evidence type-safe, and restores structured SSE assertions.
+- Isolated progress-aware regression: `1 passed, 0 failed`.
+- Existing Issue #9 and limits watchdog tests: `3 passed, 0 failed`.
+- The broader HTTP/2 recovery matrix remains timing-sensitive in this environment when the unclosed valid tool tail is intentionally delayed; this is separate from the isolated progress regression and missing `openai` dependency.
 - The parser now splits actual SSE line boundaries and selects the content event rather than combining multiple SSE events.
