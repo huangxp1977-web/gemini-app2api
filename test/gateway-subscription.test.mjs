@@ -428,6 +428,69 @@ test('Carbon verification needs mode 8 plus Carbon attribution and records attri
   for (const model of ['__proto__', 'constructor', 'prototype']) assert.equal(verifiedState(model, { model, resolvedModeCategory: 8, attribution: 'Used 4 Carbon High model' }), null);
 });
 
+test('confirmed model ineligibility blocks only Neon while Hydrogen and Flash Lite remain routable', () => {
+  const account = {
+    providerStates: {
+      'gemini-neon': { state: 'confirmed_ineligible', checkedAt: Date.parse('2026-12-02T12:00:00.000Z') },
+    },
+  };
+  assert.equal(modelRoutingAllowed(account, 'gemini-neon'), false);
+  assert.equal(modelRoutingAllowed(account, 'gemini-hydrogen'), true);
+  assert.equal(modelRoutingAllowed(account, 'gemini-flash-lite'), true);
+});
+
+test('confirmed model ineligibility persists atomically per model and a later provider success restores eligibility', async t => {
+  const f = await fixture({ accountCount: 1 });
+  t.after(f.close);
+  const now = Date.parse('2026-12-02T12:00:00.000Z');
+  const before = {
+    'gemini-hydrogen': { state: 'verified', checkedAt: now - 1000, mode: 1, attributionVerified: true },
+    'gemini-flash-lite': { state: 'verified', checkedAt: now - 1000, mode: 6 },
+  };
+  f.store.data.accounts[0].providerStates = { ...before };
+  f.store.save();
+
+  f.app.accounts.recordConfirmedModelIneligibility('acc-0', 'gemini-neon', {
+    code: 'MODEL_DOWNGRADE_REJECTED',
+    confirmedDowngrade: true,
+    nativeEvidence: { observedMode: 1, downgradeReason: 1 },
+  }, now);
+
+  const blocked = f.app.accounts.record('acc-0');
+  assert.deepEqual(blocked.providerStates['gemini-hydrogen'], before['gemini-hydrogen']);
+  assert.deepEqual(blocked.providerStates['gemini-flash-lite'], before['gemini-flash-lite']);
+  assert.deepEqual(blocked.providerStates['gemini-neon'], {
+    state: 'confirmed_ineligible',
+    checkedAt: now,
+    code: 'MODEL_DOWNGRADE_REJECTED',
+  });
+  const persisted = JSON.parse(fs.readFileSync(f.store.file)).accounts[0].providerStates;
+  assert.deepEqual(persisted, blocked.providerStates);
+
+  assert.equal(f.app.accounts.recordProviderSuccess('acc-0', 'gemini-neon', {
+    model: 'gemini-neon',
+    resolvedModeCategory: 3,
+    attribution: 'Used 4 Neon High model',
+  }), true);
+  assert.equal(modelRoutingAllowed(f.app.accounts.record('acc-0'), 'gemini-neon'), true);
+});
+
+test('an unmarked model downgrade rejection does not create confirmed permanent ineligibility', async t => {
+  const f = await fixture({ accountCount: 1 });
+  t.after(f.close);
+  const account = f.store.data.accounts[0];
+  account.providerStates = {
+    'gemini-neon': { state: 'verified', checkedAt: Date.parse('2026-12-02T11:00:00.000Z'), mode: 3, attributionVerified: true },
+  };
+  f.app.accounts.recordUpstreamError('acc-0', {
+    code: 'MODEL_DOWNGRADE_REJECTED',
+    model: 'gemini-neon',
+    at: Date.parse('2026-12-02T12:00:00.000Z'),
+    nativeEvidence: { observedMode: 1, downgradeReason: 1 },
+  });
+  assert.notEqual(account.providerStates['gemini-neon'].state, 'confirmed_ineligible');
+});
+
 test('Carbon routing leaves confirmed Free, Plus and Pro accounts out unless verified after the plan snapshot; Ultra, Ultra Neon and unconfirmed plans are not excluded', () => {
   const CARBON = 'gemini-carbon';
   const snapshotAt = Date.parse('2026-11-20T12:00:00.000Z');
