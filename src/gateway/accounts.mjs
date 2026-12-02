@@ -17,6 +17,7 @@ import {
   modelStates,
   rejectedState,
   verifiedState,
+  isConfirmedFreeSubscription,
 } from "./provider-state.mjs";
 ensureConnectAttemptTimeout();
 export class Accounts {
@@ -199,6 +200,8 @@ export class Accounts {
         ...account.providerStates,
         [error.model]: rejection,
       };
+    else if (error.code === "MODEL_DOWNGRADE_REJECTED" && error.model && isConfirmedFreeSubscription(account) && account.providerStates?.[error.model]?.state === "verified")
+      account.providerStates = { ...account.providerStates, [error.model]: { state: "unverified" } };
     try {
       this.store.save();
     } catch (failure) {

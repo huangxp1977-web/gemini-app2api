@@ -35,7 +35,7 @@ export function modelRoutingAllowed(account, model) {
     return false;
   }
   if (isPlanGatedModel(account, model)) {
-    const state = modelState(account, model);
+    const state = account?.modelStates?.[model] ?? modelState(account, model);
     return state?.state === "verified";
   }
   return true;
