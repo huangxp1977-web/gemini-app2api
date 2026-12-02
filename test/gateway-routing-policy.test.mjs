@@ -75,7 +75,7 @@ test('capacity and disabled A cannot borrow excluded B; historical model rejecti
 });
 
 test('confirmed Neon block removes only account A from Neon pool selection and failover', async t => {
-  const f = await fixture({ accountCount: 2, allowFailover: true, turns: [Object.assign(Error('Synthetic A failure'), { code: 'NATIVE_CONNECTION_FAILED', status: 502 }), 'Synthetic B success'] });
+  const f = await fixture({ accountCount: 2, allowFailover: true, turns: ['Synthetic B success'] });
   t.after(f.close);
   const now = Date.parse('2026-12-02T12:00:00.000Z');
   f.store.data.accounts[0].providerStates = {
