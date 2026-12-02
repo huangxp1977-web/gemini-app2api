@@ -199,15 +199,6 @@ export class Accounts {
         ...account.providerStates,
         [error.model]: rejection,
       };
-    else if (
-      error.code === "MODEL_DOWNGRADE_REJECTED" &&
-      error.model &&
-      account.providerStates?.[error.model]?.state === "verified"
-    )
-      account.providerStates = {
-        ...account.providerStates,
-        [error.model]: { state: "unverified" },
-      };
     try {
       this.store.save();
     } catch (failure) {
@@ -215,6 +206,28 @@ export class Accounts {
       account.providerStates = previous.providerStates;
       throw failure;
     }
+  }
+  recordConfirmedModelIneligibility(id, model, evidence, now = this.now()) {
+    if (this.closed) return false;
+    if (!ACCOUNT_MODELS.includes(model) || !Number.isSafeInteger(now) || now <= 0) {
+      throw new TypeError("Invalid confirmed model ineligibility");
+    }
+    if (
+      !evidence ||
+      typeof evidence !== "object" ||
+      evidence.code !== "MODEL_DOWNGRADE_REJECTED" ||
+      evidence.confirmedDowngrade !== true
+    ) {
+      throw new TypeError("Invalid confirmed model ineligibility evidence");
+    }
+    const account = this.record(id), previous = account.providerStates;
+    account.providerStates = {
+      ...previous,
+      [model]: { state: "confirmed_ineligible", checkedAt: now, code: "MODEL_DOWNGRADE_REJECTED" },
+    };
+    try { this.store.save(); }
+    catch (error) { account.providerStates = previous; throw error; }
+    return true;
   }
   recordProviderSuccess(id, model, result) {
     if (this.closed) return false;

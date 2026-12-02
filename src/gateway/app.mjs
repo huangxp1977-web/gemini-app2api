@@ -586,6 +586,11 @@ export function createGateway({
           if (evidence) try {
             accounts.recordUpstreamError(acc, { at: Date.now(), status: failure.status, code: failure.code,
               model: canonical.model, nativeEvidence: evidence });
+            if (error?.nativeEvidence?.confirmedModelIneligibility === true) {
+              accounts.recordConfirmedModelIneligibility(acc, canonical.model, {
+                code: failure.code, confirmedDowngrade: true,
+              }, Date.now());
+            }
           } catch { /* Diagnostic persistence must not replace the provider error. */ }
           throw error;
         }

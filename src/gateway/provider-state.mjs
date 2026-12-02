@@ -31,8 +31,11 @@ const isPlanGatedModel = (account, model) =>
   (model === "gemini-neon" && isConfirmedFreeSubscription(account)) ||
   (model === "gemini-carbon" && isConfirmedCarbonExcludedSubscription(account));
 export function modelRoutingAllowed(account, model) {
+  if (NATIVE_MODELS.includes(model) && modelState(account, model).state === "confirmed_ineligible") {
+    return false;
+  }
   if (isPlanGatedModel(account, model)) {
-    const state = account?.modelStates?.[model] ?? modelState(account, model);
+    const state = modelState(account, model);
     return state?.state === "verified";
   }
   return true;
@@ -66,23 +69,27 @@ export function isProviderRejection(error) {
   );
 }
 export function modelState(account, model) {
-  const value = account.providerStates?.[model];
+  const value = account.providerStates?.[model] ?? account.modelStates?.[model];
   const prior = safeAccountError(account.lastError);
   if (value?.state === "unverified") return unchecked();
+  if (
+    value?.state === "confirmed_ineligible" &&
+    NATIVE_MODELS.includes(model) &&
+    time(value.checkedAt)
+  ) {
+    return {
+      state: "confirmed_ineligible",
+      checkedAt: value.checkedAt,
+      mode: null,
+      errorCode: value.code,
+    };
+  }
   if (
     value?.state === "verified" &&
     time(value.checkedAt) &&
     value.mode === MODEL_MODES[model] &&
     (!requiresAttribution(model) || value.attributionVerified === true)
   ) {
-    if (
-      prior?.code === "MODEL_DOWNGRADE_REJECTED" &&
-      prior.model === model &&
-      time(prior.at) &&
-      prior.at >= value.checkedAt
-    ) {
-      return unchecked();
-    }
     if (isPlanGatedModel(account, model)) {
       const subAt = Date.parse(account.subscription?.updatedAt || "");
       if (!Number.isFinite(subAt) || subAt >= value.checkedAt) {
