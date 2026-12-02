@@ -1152,6 +1152,11 @@ export class NativeDirectProvider {
         }
       }
       const safe = safeFailure(error);
+      if (incremental && safe.code === 'NATIVE_TURN_TIMEOUT' && modeVerified && rawText.includes('```tool_call') && liveCalls.length === 0) {
+        safe.postOutputIdleStall = true;
+        safe.partialResult = { ...identity, content: rawText, calls: [], thinkingLevel: observedThinking,
+          resolvedModeCategory: observedMode, ...(observedAttribution !== null ? { attribution: observedAttribution } : {}) };
+      }
       if (!modeVerified) safe.unverifiedOutput = true;
       note('provider_failure', { code: safe.code });
       let transport = {};

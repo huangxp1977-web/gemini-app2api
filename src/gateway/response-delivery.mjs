@@ -46,7 +46,7 @@ export function classifyInterruptEnding({ route, wirePhase, publishedBytes, call
     error,
     publishedBytes,
     callCount,
-    hasVisibleText: content.trim().length > 0,
+    hasVisibleText: content.trim().length > 0 || partialContent.trim().length > 0,
     prefixBytes: PREFIX_BYTES,
     allowPrefixPartialOnTransport: true,
   });
@@ -425,6 +425,9 @@ export function createResponseDelivery(res, { route = 'chat', stream = false, in
     await emitHeld();
     if (route === 'chat') {
       if (usable) {
+        if (content.trim().length === 0 && typeof partial.content === 'string' && partial.content.length > 0) {
+          await sendWire('data: ' + JSON.stringify({ ...chatBase(), choices: [{ index: 0, delta: { content: partial.content }, finish_reason: null }] }) + '\n\n');
+        }
         // End the turn on the content already delivered. A caller that treats an
         // unterminated stream as a failure deletes this text and silently asks the
         // model for the same answer again, so the partial is terminated as a
