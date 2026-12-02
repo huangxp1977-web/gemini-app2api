@@ -1003,17 +1003,27 @@ test('progress-aware idle diagnostics distinguish thought growth, duplicate fram
     })(),
     cancel() { fenceCancelled = true; releaseFence?.(); },
   });
+  const fenceStarted = Date.now();
   const fenceRequest = f.api('/v1/chat/completions', {
     method: 'POST',
     body: { model: 'gemini-argon', messages: [{ role: 'user', content: 'Read a file' }], tools: PI_SHAPED_TOOLS, stream: true },
   });
   const fence = await Promise.race([
     fenceRequest,
-    new Promise((_, reject) => setTimeout(() => reject(Error('incomplete tool fence exceeded bounded timeout')), 500)),
+    new Promise((_, reject) => setTimeout(() => reject(Error('incomplete tool fence exceeded bounded timeout')), 250)),
   ]);
   const fenceWire = await fence.text();
+  const fenceElapsed = Date.now() - fenceStarted;
   assert.equal(fence.status, 200);
   assert.equal(fenceCancelled, true);
+  assert.ok(fenceElapsed >= 30 && fenceElapsed < 180, `incomplete tool fence must terminate near postToolIdleMs (45ms), took ${fenceElapsed}ms`);
+  const fenceEvent = fenceWire.split('\\n').find(line => line.startsWith('data: {'));
+  assert.ok(fenceEvent, 'incomplete tool fence must emit a terminal SSE data event');
+  const fencePayload = JSON.parse(fenceEvent.slice(6));
+  assert.equal(fencePayload.choices[0].message.content, '```tool_call\\n{"name":"read","arguments":');
+  assert.equal(fencePayload.choices[0].finish_reason, 'stop');
+  assert.equal(fencePayload.choices[0].incomplete, true);
+  assert.deepEqual(fencePayload.choices[0].incomplete_details, { reason: 'upstream_interrupted', code: 'NATIVE_TURN_TIMEOUT' });
   assert.doesNotMatch(fenceWire, /"finish_reason":"tool_calls"/);
 });
 
