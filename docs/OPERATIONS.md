@@ -232,6 +232,46 @@ node scripts/live-acceptance.mjs text
 
 Optional synchronous thinking level override (`0`, `1`, `2`, `4`): `GATEWAY_LIVE_THINKING_LEVEL=1 node scripts/live-acceptance.mjs chat-tools-json`. Reports output sanitized metadata only (source digest, platform, requested/resolved mode and thinking level, HTTP status, call/result counts, and pass/fail verdict) and halt immediately on any quota, auth, or validation failure.
 
+## Staged native-provider rollout / 原生供應商分階段上線
+
+Use this runbook only with an approved change window and a disposable, sanitized results sheet. Do not put account IDs, email addresses, credentials, access or refresh tokens, user prompts, model responses, or generated SVG content in the sheet, tickets, logs, or this repository.
+
+### 1. Read-only diagnosis
+
+1. Select only the three approved affected accounts and one known-good comparison account. Refer to them by temporary labels (`affected-1` through `affected-3` and `known-good`), never by live account identifiers.
+2. For each label, refresh `GetUserStatus` using the existing authenticated read-only admin path. Do not edit account settings, accept terms, rotate credentials, or trigger model generation during this step.
+3. Run one bounded model test per approved account/model pair, with a short deadline and no user-supplied prompt. Record only the sanitized classification, HTTP/gRPC status class, model label, elapsed-time bucket, and pass/fail outcome. Delete scratch artifacts and temporary result sheets when review is complete.
+4. Explicitly prohibit copying credentials or recording prompts/responses. If a diagnostic would require either, stop and escalate rather than expanding the capture scope.
+
+### 2. Interpret and route conservatively
+
+An attribution mismatch that is ambiguous remains **fail-closed for that attempt**, but is not a permanent block: retain the sanitized diagnostic classification and allow a later bounded verification to reassess it. Only a confirmed real Neon ineligibility creates per-account/per-model avoidance. That avoidance must not remove other models from eligibility, and a verified Neon success may restore Neon routing for the affected account/model. Do not infer ineligibility from a transient timeout, an unclassified mismatch, or a result from another model.
+
+Roll out in increasing exposure: first the known-good comparison, then one affected account, then the remaining approved accounts, monitoring sanitized attempt counts, status classes, progress, and completion disposition between stages. Pause and roll back on unexpected auth/quota changes, unbounded retries, cross-model routing loss, or any content-bearing diagnostic.
+
+### 3. Slow SVG verification
+
+For a bounded slow-SVG check, record only one of these diagnostics and the elapsed-time bucket: **progress continued**, **complete result arrived**, **validated incomplete prefix delivered**, or **no progress and timeout**. Confirm that the client receives the documented completion/incomplete disposition without collecting or publishing the SVG, prompt, response text, image bytes, or generated content. Keep the check single-purpose and stop at the configured deadline; a timeout is not evidence of Neon ineligibility.
+
+### 4. Rollback and focused verification
+
+Rollback disables the new routing and diagnostic behavior, or restores the prior image/configuration, while preserving credentials and private state. It does not require deleting account records. For a provisioned deployment, use the owned rollback command and then inspect status:
+
+```sh
+npm run internal:rollback
+npm run internal:status
+```
+
+Validate the rollback with the focused offline routing, diagnostic, and stream-delivery tests; the release checks remain the final packaging guard:
+
+```sh
+node --test test/gateway-routing-policy.test.mjs test/gateway-native-diagnostic.test.mjs test/gateway-stream-reset.test.mjs test/gateway-output-recovery.test.mjs
+node --test test/gateway-release-files.test.mjs
+node scripts/check-release.mjs
+```
+
+Do not delete account records or private state as a rollback step. If rollback cannot be verified without exposing credentials, prompts, responses, or generated SVG, stop the rollout and escalate.
+
 ## General first-use state / 通用首次使用狀態
 
 As detailed in [ACCOUNT_LIFECYCLE.md](ACCOUNT_LIFECYCLE.md), Google OAuth sign-in and observed per-model verification are independent. Upstream precondition rejections are retained as diagnostic history without blocking subsequent caller requests, and `/ready` reports local eligible/verified counts without issuing background model probes.
