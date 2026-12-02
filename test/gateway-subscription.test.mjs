@@ -444,11 +444,23 @@ test('confirmed model ineligibility persists atomically per model and a later pr
   t.after(f.close);
   const now = Date.parse('2026-12-02T12:00:00.000Z');
   const before = {
+    'gemini-neon': { state: 'verified', checkedAt: now - 1000, mode: 3, attributionVerified: true },
     'gemini-hydrogen': { state: 'verified', checkedAt: now - 1000, mode: 1, attributionVerified: true },
     'gemini-flash-lite': { state: 'verified', checkedAt: now - 1000, mode: 6 },
   };
   f.store.data.accounts[0].providerStates = { ...before };
   f.store.save();
+  const diskBeforeFailedSave = fs.readFileSync(f.store.file, 'utf8');
+  const save = f.store.save.bind(f.store);
+  f.store.save = () => { throw Error('SYNTHETIC_SAVE_FAILURE'); };
+  assert.throws(() => f.app.accounts.recordConfirmedModelIneligibility('acc-0', 'gemini-neon', {
+    code: 'MODEL_DOWNGRADE_REJECTED',
+    confirmedDowngrade: true,
+    nativeEvidence: { observedMode: 1, downgradeReason: 1 },
+  }, now));
+  assert.deepEqual(f.app.accounts.record('acc-0').providerStates, before);
+  assert.equal(fs.readFileSync(f.store.file, 'utf8'), diskBeforeFailedSave);
+  f.store.save = save;
 
   f.app.accounts.recordConfirmedModelIneligibility('acc-0', 'gemini-neon', {
     code: 'MODEL_DOWNGRADE_REJECTED',
@@ -472,7 +484,13 @@ test('confirmed model ineligibility persists atomically per model and a later pr
     resolvedModeCategory: 3,
     attribution: 'Used 4 Neon High model',
   }), true);
-  assert.equal(modelRoutingAllowed(f.app.accounts.record('acc-0'), 'gemini-neon'), true);
+  const recovered = f.app.accounts.record('acc-0');
+  assert.equal(recovered.providerStates['gemini-neon'].state, 'verified');
+  assert.equal(recovered.providerStates['gemini-neon'].mode, 3);
+  assert.equal(recovered.providerStates['gemini-neon'].attributionVerified, true);
+  assert.equal(modelRoutingAllowed(recovered, 'gemini-neon'), true);
+  const persistedRecovery = JSON.parse(fs.readFileSync(f.store.file)).accounts[0].providerStates['gemini-neon'];
+  assert.deepEqual(persistedRecovery, recovered.providerStates['gemini-neon']);
 });
 
 test('an unmarked model downgrade rejection does not create confirmed permanent ineligibility', async t => {
@@ -488,7 +506,9 @@ test('an unmarked model downgrade rejection does not create confirmed permanent 
     at: Date.parse('2026-12-02T12:00:00.000Z'),
     nativeEvidence: { observedMode: 1, downgradeReason: 1 },
   });
-  assert.notEqual(account.providerStates['gemini-neon'].state, 'confirmed_ineligible');
+  assert.equal(modelRoutingAllowed(account, 'gemini-neon'), true);
+  assert.equal(account.providerStates['gemini-neon'].state, 'verified');
+  assert.equal(modelRoutingAllowed(account, 'gemini-neon'), true);
 });
 
 test('Carbon routing leaves confirmed Free, Plus and Pro accounts out unless verified after the plan snapshot; Ultra, Ultra Neon and unconfirmed plans are not excluded', () => {
