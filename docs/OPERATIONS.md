@@ -249,11 +249,15 @@ An attribution mismatch that is ambiguous remains **fail-closed for that attempt
 
 Roll out in increasing exposure: first the known-good comparison, then one affected account, then the remaining approved accounts, monitoring sanitized attempt counts, status classes, progress, and completion disposition between stages. Pause and roll back on unexpected auth/quota changes, unbounded retries, cross-model routing loss, or any content-bearing diagnostic.
 
-### 3. Slow SVG verification
+### 3. Reported Neon fallback
+
+Ordinary Chat/Responses requests deliver a verified Neon-to-Hydrogen fallback without any new request option, environment setting, or UI. For an approved canary, verify the allowlisted evidence (mode `1`, matching Hydrogen attribution, reason `5` on the same resolved frame) without retaining raw attribution or user content. Check normal Neon, reported Hydrogen in both APIs, and rejection of unverified identity. Admin request metadata separates delivered fallback (`actualModel`, `modelDowngraded`) from normal Neon, and `reportedDowngrades` is not a Neon success counter. If live evidence is insufficient, do not broaden the rollout; if necessary, restore the prior verified image without changing account state. These instructions are not deployment authorization.
+
+### 4. Slow SVG verification
 
 For a bounded slow-SVG check, record only one of these diagnostics and the elapsed-time bucket: **progress continued**, **complete result arrived**, **validated incomplete prefix delivered**, or **no progress and timeout**. Confirm that the client receives the documented completion/incomplete disposition without collecting or publishing the SVG, prompt, response text, image bytes, or generated content. Keep the check single-purpose and stop at the configured deadline; a timeout is not evidence of Neon ineligibility.
 
-### 4. Rollback and focused verification
+### 5. Rollback and focused verification
 
 Rollback disables the new routing and diagnostic behavior, or restores the prior image/configuration, while preserving credentials and private state. It does not require deleting account records. For a provisioned deployment, use the owned rollback command and then inspect status:
 

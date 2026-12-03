@@ -444,9 +444,11 @@ export class NativeDirectProvider {
     messages = appendRecovery(messages);
     const isAutoModel = this.allowAutoModel && body.model === 'gemini-auto';
     const modeCategory = isAutoModel ? null : MODEL_MODES[body.model];
+    const allowNeonFallback = body.model === 'gemini-neon' && context.allowNeonFallback === true;
+    let selectedMode = modeCategory;
     const modeMatches = mode => isAutoModel
       ? (mode === null || (Number.isSafeInteger(mode) && mode >= 0 && mode <= 64))
-      : mode === modeCategory;
+      : mode === selectedMode;
     if (context.signal?.aborted) fail('NATIVE_TURN_ABORTED', 499);
     const controller = new AbortController();
     const note = (name, values) => observeNative(context.nativeDiagnostic, 'event', name, values);
@@ -470,7 +472,10 @@ export class NativeDirectProvider {
     let modelComplete = false, modelCompleteAt = null, lastTextProgressAt = null, lastGenerationProgressAt = null, ended = false, grpc = null, httpStatus = null, downgrade = false, phase = 'auth';
     let thoughtHighWaterBytes = 0, allowThoughtRebase = false;
     let observedFallback = null, downgradeReason = null, observedAttribution = null;
-    const attributionMatches = value => (!requiresHydrogen || HYDROGEN_ATTRIBUTION.test(value ?? '')) && (!requiresNeon || NEON_ATTRIBUTION.test(value ?? '')) && (!requiresCarbon || CARBON_ATTRIBUTION.test(value ?? ''));
+    const isHydrogenFallbackAttribution = value => HYDROGEN_ATTRIBUTION.test(value ?? '') && !NEON_ATTRIBUTION.test(value ?? '') && !CARBON_ATTRIBUTION.test(value ?? '');
+    const attributionMatches = value => selectedMode !== modeCategory
+      ? isHydrogenFallbackAttribution(value)
+      : (!requiresHydrogen || HYDROGEN_ATTRIBUTION.test(value ?? '')) && (!requiresNeon || NEON_ATTRIBUTION.test(value ?? '')) && (!requiresCarbon || CARBON_ATTRIBUTION.test(value ?? ''));
     const attributionVerified = () => attributionMatches(observedAttribution);
     let snapshotId = null, revisionCount = 0, quotaObservation = null, quotaFrames = 0;
     let emptyResponseReason = null, outputObserved = false, responseLimitReason = null, outputFailureReason = null;
@@ -812,7 +817,7 @@ export class NativeDirectProvider {
         const event = item.value;
         if (incremental && event.type === 'headers') {
           observeNative(context.timing, 'headers');
-          await deliver({ start: true, response: identity });
+          if (!allowNeonFallback) await deliver({ start: true, response: identity });
           continue;
         }
         if (event.type === 'frame') {
@@ -837,6 +842,15 @@ export class NativeDirectProvider {
           const frameMode = info.resolvedModeCategory;
           const hasContentOrComplete = (info.text !== null && info.text.length > 0) || info.completed === true;
           const frameResolved = (frameMode !== null && frameMode !== undefined && frameMode !== 0) || hasContentOrComplete;
+          // Only an explicit, coherent first model selection may change the label.
+          // Never ascribe an already-read snapshot (even a buffered one) to a new model.
+          if (allowNeonFallback && selectedMode === modeCategory && !rawText && !modelComplete && !outputShape.nativeRefusalPresent &&
+              frameMode === MODEL_MODES['gemini-hydrogen'] && info.downgradeReason === 5 && isHydrogenFallbackAttribution(info.attribution)) {
+            selectedMode = frameMode;
+            identity.model = 'gemini-hydrogen';
+            identity.requestedModel = body.model;
+            identity.modelDowngraded = true;
+          }
           if (frameMode !== null && frameMode !== undefined && (frameMode !== 0 || hasContentOrComplete || observedMode === null)) {
             observedMode = frameMode;
           }
@@ -844,11 +858,12 @@ export class NativeDirectProvider {
             observedAttribution = info.attribution;
             if (!attributionMatches(info.attribution)) downgrade = true;
           }
-          // Final generate evidence must name the requested mode unless auto selection is enabled.
           // Prior proven rejection is sticky; an unresolved zero is not a proven downgrade.
           if (!isAutoModel) {
-            if (observedMode !== null && observedMode !== 0 && observedMode !== modeCategory) downgrade = true;
-            if (info.fallback === 1 || (info.downgradeReason !== null && info.downgradeReason !== undefined && info.downgradeReason !== 0)) downgrade = true;
+            if (observedMode !== null && observedMode !== 0 && !modeMatches(observedMode)) downgrade = true;
+            const reason = info.downgradeReason;
+            const hasReason = reason !== null && reason !== undefined && reason !== 0;
+            if (identity.modelDowngraded ? hasReason && reason !== 5 : info.fallback === 1 || hasReason) downgrade = true;
           }
           if (info.thinkingLevel !== null && info.thinkingLevel !== undefined) {
             if (!Number.isSafeInteger(info.thinkingLevel) || info.thinkingLevel < 0 || info.thinkingLevel > 4) fail('INVALID_NATIVE_THINKING_LEVEL');

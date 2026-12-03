@@ -95,6 +95,39 @@ for (const route of ['chat/completions', 'responses']) test(`${route}: exact sub
   assert.equal(calls, 1);
 });
 
+test('identical requests share reported Hydrogen output but distinct requests do not', async t => {
+  const fallback = { text: 'Synthetic fallback', mode: 1, downgradeReason: 5 };
+  const f = await fixture({ turns: [fallback, 'Independent Neon answer'], allowAutomaticRecovery: true, allowFailover: false });
+  t.after(f.close);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const open = f.app.provider.openTurn;
+  f.app.provider.openTurn = (...args) => {
+    const turn = open(...args);
+    return { ...turn, events: (async function* () { await gate; yield* turn.events; })() };
+  };
+  const first = send(f, body);
+  try {
+    await until(() => f.seen.length === 1);
+    const changed = send(f, { ...body, messages: [{ role: 'user', content: 'Distinct synthetic input.' }] });
+    const shared = send(f, body);
+    await until(() => f.seen.length === 2 && f.app.overview().requestResumption.resumed === 1);
+    release();
+    const [accepted, independent, resumed] = await Promise.all([first, changed, shared]);
+    assert.equal(accepted.status, 200);
+    const result = await accepted.json();
+    assert.equal(result.model, 'gemini-hydrogen');
+    assert.equal(result.model_downgraded, true);
+    assert.deepEqual(await resumed.json(), result);
+    assert.equal(resumed.headers.get('x-gemini-request-resumed'), 'true');
+    assert.equal(independent.status, 200);
+    const neon = await independent.json();
+    assert.equal(neon.model, 'gemini-neon');
+    assert.equal(neon.choices[0].message.content, 'Independent Neon answer');
+    assert.equal(neon.model_downgraded, undefined);
+  } finally { release(); }
+});
+
 test('detached failures are discarded; identical later requests enter the provider without a replay wall', async t => {
   const bad = { text: 'Downgraded output', mode: 6 };
   const f = await fixture({ turns: [bad, bad, 'Recovered identical request'], delay: 80, allowAutomaticRecovery: true, allowFailover: false }); t.after(f.close);

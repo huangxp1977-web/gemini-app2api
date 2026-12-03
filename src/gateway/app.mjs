@@ -479,6 +479,8 @@ export function createGateway({
     if (canonical.native_youtube && settings.nativeYoutubeEnabled !== true)
       throw fault("NATIVE_YOUTUBE_DISABLED", 403);
     const outputStreaming = !playground && body.stream === true;
+    const allowNeonFallback = !mcp && !playground && !accountTestId &&
+      canonical.model === 'gemini-neon' && !canonical.native_search && !canonical.native_youtube;
     let hardDestroyTimer = null;
     const controller = new AbortController(),
       timer = setTimeout(() => {
@@ -528,7 +530,7 @@ export function createGateway({
       identity = { sessionId: undefined, source: "generated" },
       description = null,
       providerAttempts = 0;
-    let outputIncomplete = false;
+    let outputIncomplete = false, modelDowngraded = false;
     const providerFailures = [];
     let diagnostic = null;
     res.setHeader("X-Request-ID", id);
@@ -566,7 +568,7 @@ export function createGateway({
         try {
           const turnResult = await provider.runTurn(acc, canonical, event => delivery.accept(event), { ...context, timeoutMs: settings.timeoutMs,
             preNormalized: true, incrementalOutput: true, deferToolCalls: true, outputMode: outputStreaming ? 'stream' : 'buffered',
-            getOutputCommitState: delivery.outputCommitState,
+            getOutputCommitState: delivery.outputCommitState, allowNeonFallback,
             ...(attemptTiming ? { timing: attemptTiming } : {}),
             ...(attemptDiagnostic ? { nativeDiagnostic: attemptDiagnostic } : {}) });
           observeNative(attemptTiming, 'finish', true);
@@ -602,7 +604,7 @@ export function createGateway({
       const result = output.result;
       nativeEvidence = safeNativeEvidence(result.nativeEvidence);
       try {
-        accounts.recordProviderSuccess(accountId, canonical.model, result);
+        if (!result.modelDowngraded) accounts.recordProviderSuccess(accountId, canonical.model, result);
       } catch {
         /* A diagnostic-state write must not fabricate an inference failure. */
       }
@@ -619,6 +621,7 @@ export function createGateway({
         if (result.thinkingLevel !== null && result.thinkingLevel !== undefined) res.setHeader("X-Thinking-Level", String(result.thinkingLevel));
       }
       await delivery.complete(result);
+      modelDowngraded = result.modelDowngraded === true;
     } catch (error) {
       if (controller.signal.reason?.code === 'REQUEST_DEADLINE') {
         error = Object.assign(fault('NATIVE_TURN_TIMEOUT', 504), { nativeEvidence: error.nativeEvidence });
@@ -669,7 +672,11 @@ export function createGateway({
         status = Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 502;
         errorCode = errorPayload(error).error.code;
       }
-      if (interrupted) { status = 200; outputIncomplete = true; return; }
+      if (interrupted) {
+        status = 200; outputIncomplete = true;
+        modelDowngraded = delivery.reportedDowngrade;
+        return;
+      }
       if (res.headersSent) status = res.statusCode;
       throw error;
     } finally {
@@ -695,6 +702,7 @@ export function createGateway({
           : mcp ? "/mcp"
           : `/v1/${route === "responses" ? "responses" : "chat/completions"}`,
         model: canonical.model ?? "gemini-neon",
+        ...(modelDowngraded ? { actualModel: 'gemini-hydrogen', modelDowngraded: true } : {}),
         accountId,
         status,
         durationMs: timings.totalMs,

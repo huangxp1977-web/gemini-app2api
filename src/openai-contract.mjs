@@ -778,6 +778,9 @@ const thinkingHeaders = result => ({
 const jsonHeaders = result => ({ 'Content-Type': 'application/json', ...thinkingHeaders(result), ...(result.incomplete ? { 'X-Gemini-Incomplete': 'true' } : {}) });
 const streamHeaders = { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' };
 const created = result => result.created ?? Math.floor(Date.now() / 1000);
+export const reportedModelFallback = result => result.modelDowngraded === true && result.requestedModel === 'gemini-neon' && result.model === 'gemini-hydrogen'
+  ? { requested_model: 'gemini-neon', model_downgraded: true }
+  : {};
 const unique = prefix => prefix + crypto.randomBytes(12).toString('hex');
 
 export const toChatAnnotations = (annotations = []) => annotations.map(a => ({
@@ -787,7 +790,7 @@ export const toChatAnnotations = (annotations = []) => annotations.map(a => ({
 
 /** Completed or explicitly incomplete results; never label partial output completed. */
 export function writeChatResponse(res, result, { stream = false, includeUsage = false } = {}) {
-  const base = { id: result.id, object: stream ? 'chat.completion.chunk' : 'chat.completion', created: created(result), model: result.model, ...(result.requestedReasoningEffort === undefined ? {} : {reasoning_effort:result.requestedReasoningEffort}) };
+  const base = { id: result.id, object: stream ? 'chat.completion.chunk' : 'chat.completion', created: created(result), model: result.model, ...reportedModelFallback(result), ...(result.requestedReasoningEffort === undefined ? {} : {reasoning_effort:result.requestedReasoningEffort}) };
   const finish = result.incomplete ? null : result.calls.length ? 'tool_calls' : 'stop';
   const chatAnnotations = !result.incomplete && Array.isArray(result.annotations) && result.annotations.length ? toChatAnnotations(result.annotations) : null;
   if (!stream) {
@@ -817,7 +820,7 @@ export function writeResponsesResponse(res, result, { stream = false } = {}) {
   const annotations = !result.incomplete && Array.isArray(result.annotations) ? result.annotations.map(a => ({ ...a })) : [];
   if (result.content.length) output.push({ id: unique('msg_'), type: 'message', status: itemStatus, role: 'assistant', content: [{ type: 'output_text', text: result.content, annotations, logprobs: [] }] });
   for (const call of result.calls) output.push({ id: unique('fc_'), type: 'function_call', status: itemStatus, ...responsesCallFields(call, result) });
-  const response = { id: result.id.startsWith('resp_') ? result.id : 'resp_' + result.id.replace(/^chatcmpl-/, ''), object: 'response', created_at: created(result), status: itemStatus, error: result.outputError ?? null, incomplete_details: result.incompleteDetails ?? null, model: result.model, output, usage: toResponsesUsage(result.usage), parallel_tool_calls: result.parallelToolCalls ?? true, ...(result.nativeSearch ? {native_search: result.nativeSearch} : {}), ...(result.nativeYoutube ? {native_youtube: result.nativeYoutube} : {}), ...(result.requestedReasoningEffort === undefined ? {} : {reasoning:{effort:result.requestedReasoningEffort}}) };
+  const response = { id: result.id.startsWith('resp_') ? result.id : 'resp_' + result.id.replace(/^chatcmpl-/, ''), object: 'response', created_at: created(result), status: itemStatus, error: result.outputError ?? null, incomplete_details: result.incompleteDetails ?? null, model: result.model, ...reportedModelFallback(result), output, usage: toResponsesUsage(result.usage), parallel_tool_calls: result.parallelToolCalls ?? true, ...(result.nativeSearch ? {native_search: result.nativeSearch} : {}), ...(result.nativeYoutube ? {native_youtube: result.nativeYoutube} : {}), ...(result.requestedReasoningEffort === undefined ? {} : {reasoning:{effort:result.requestedReasoningEffort}}) };
   if (!stream) { res.writeHead(200, jsonHeaders(result)); res.end(JSON.stringify(response)); return; }
   res.writeHead(200, { ...streamHeaders, ...thinkingHeaders(result) });
   let sequence = 0;

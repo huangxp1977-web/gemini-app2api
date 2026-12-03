@@ -102,6 +102,7 @@ function createEmptyEntry() {
   return {
     requests: 0,
     successes: 0,
+    reportedDowngrades: 0,
     failures: 0,
     inFlight: 0,
     outputBytes: 0,
@@ -270,9 +271,11 @@ export class ModelTelemetry {
     if (!entries) return;
     const bytes = measureOutputBytes(result);
     const at = this.#now();
+    const reportedDowngrade = model === 'gemini-neon' && result?.model === 'gemini-hydrogen' && result?.modelDowngraded === true;
     for (const entry of entries) {
       if (entry.inFlight > 0) entry.inFlight--;
-      entry.successes++;
+      if (reportedDowngrade) entry.reportedDowngrades++;
+      else entry.successes++;
       entry.outputBytes += bytes;
       entry.lastUsedAt = at;
     }

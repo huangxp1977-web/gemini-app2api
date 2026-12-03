@@ -81,7 +81,7 @@ export function modelState(account, model) {
       state: "confirmed_ineligible",
       checkedAt: value.checkedAt,
       mode: null,
-      errorCode: value.code,
+      errorCode: [value.errorCode, value.code].includes("MODEL_DOWNGRADE_REJECTED") ? "MODEL_DOWNGRADE_REJECTED" : null,
     };
   }
   if (

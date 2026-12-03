@@ -15,6 +15,150 @@ const input = { model: HYDROGEN, messages: [{ role: 'user', content: 'Synthetic 
 const only = (bytes, n) => { const values = parse(bytes).filter(f => f.number === n); assert.equal(values.length, 1); return values[0]; };
 async function setup(t, options = {}) { const f = await fixture({ accountCount: 1, allowFailover: false, ...options }); t.after(f.close); return f; }
 
+const fallbackFrame = (text, { mode = 1, attribution = 'Used 4 Hydrogen High model', reason = 5, complete = true } = {}) => ({ type: 'frame', bytes: m(1003, m(1, Buffer.concat([
+  m(1, m(2, m(1, Buffer.from(text)))), v(9, Number(complete)), v(31, reason),
+  ...(attribution === null ? [] : [m(30, Buffer.from(attribution))]), v(41, mode), v(42, 1),
+]))) });
+const nativeEnd = { type: 'end', httpStatus: 200, grpcStatus: 0 };
+const neonInput = { ...input, model: 'gemini-neon' };
+
+function providerEvents(f, events) {
+  f.app.provider.openTurn = () => ({ events: (async function* () { yield* events; })(), cancel() {} });
+}
+
+test('verified Neon to Hydrogen uses actual model only with opt-in', async t => {
+  const f = await setup(t);
+  providerEvents(f, [{ type: 'headers' }, fallbackFrame('Synthetic answer'), nativeEnd]);
+  const strictEvents = [];
+  await assert.rejects(f.app.provider.runTurn('acc-0', neonInput, event => strictEvents.push(event), { incrementalOutput: true }), { code: 'MODEL_DOWNGRADE_REJECTED' });
+  assert.ok(strictEvents.every(event => !event.content && !event.call));
+  const deltas = [];
+  const result = await f.app.provider.runTurn('acc-0', neonInput, event => deltas.push(event), { incrementalOutput: true, allowNeonFallback: true });
+  assert.equal(result.content, 'Synthetic answer');
+  assert.equal(result.model, HYDROGEN);
+  assert.equal(result.requestedModel, 'gemini-neon');
+  assert.equal(result.modelDowngraded, true);
+  assert.ok(deltas.some(event => event.content));
+  assert.ok(deltas.every(event => !event.response || event.response.model === HYDROGEN));
+});
+
+test('reported fallback still rejects unproven identity, quota and late model switches', async t => {
+  const f = await setup(t);
+  for (const [options, code] of [
+    [{ attribution: null }, 'MODEL_DOWNGRADE_REJECTED'],
+    [{ attribution: 'Used 4 Neon High model' }, 'MODEL_DOWNGRADE_REJECTED'],
+    [{ attribution: 'Used Hydrogen or Neon model' }, 'MODEL_DOWNGRADE_REJECTED'],
+    [{ mode: 6 }, 'MODEL_DOWNGRADE_REJECTED'],
+    [{ reason: 0 }, 'MODEL_DOWNGRADE_REJECTED'],
+    [{ reason: 6 }, 'NATIVE_QUOTA_EXHAUSTED'],
+  ]) {
+    providerEvents(f, [fallbackFrame('Must not publish', options), nativeEnd]);
+    const deltas = [];
+    await assert.rejects(f.app.provider.runTurn('acc-0', neonInput, event => deltas.push(event), { incrementalOutput: true, allowNeonFallback: true }), { code });
+    assert.ok(deltas.every(event => !event.content && !event.call));
+  }
+  providerEvents(f, [fallbackFrame('First sentence.\n', { mode: 3, attribution: 'Used 4 Neon High model', reason: 0, complete: false }), fallbackFrame('First sentence.\nWrong model'), nativeEnd]);
+  const deltas = [];
+  await assert.rejects(f.app.provider.runTurn('acc-0', neonInput, event => deltas.push(event), { incrementalOutput: true, allowNeonFallback: true }), { code: 'MODEL_DOWNGRADE_REJECTED' });
+  assert.equal(deltas.map(event => event.content ?? '').join(''), 'First sentence.\n');
+});
+
+test('reported fallback identifies the actual model in Chat and Responses JSON and SSE', async t => {
+  const f = await setup(t);
+  for (const route of ['chat/completions', 'responses']) for (const stream of [false, true]) {
+    providerEvents(f, [{ type: 'headers' }, fallbackFrame('Synthetic answer'), nativeEnd]);
+    const r = await f.api(`/v1/${route}`, { method: 'POST', body: route === 'responses' ? { model: 'gemini-argon', input: 'Synthetic', stream } : { ...neonInput, stream } });
+    assert.equal(r.status, 200);
+    const raw = await r.text();
+    const events = stream ? raw.split(/\r?\n/).filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6))) : [JSON.parse(raw)];
+    const models = events.flatMap(event => event.response?.model ? [event.response] : event.model ? [event] : []);
+    assert.ok(models.length >= (stream ? 2 : 1));
+    for (const m of models) {
+      assert.equal(m.model, 'gemini-hydrogen');
+      assert.equal(m.requested_model, 'gemini-neon');
+      assert.equal(m.model_downgraded, true);
+    }
+    assert.match(raw, /Synthetic answer/);
+    assert.ok(!raw.includes('"incomplete":true'));
+  }
+  providerEvents(f, [fallbackFrame('Neon answer', { mode: 3, attribution: 'Used 4 Neon High model', reason: 0 }), nativeEnd]);
+  const normal = await (await f.api('/v1/chat/completions', { method: 'POST', body: neonInput })).json();
+  assert.equal(normal.model, 'gemini-neon');
+  assert.ok(!Object.hasOwn(normal, 'model_downgraded') && !Object.hasOwn(normal, 'requested_model'));
+});
+
+test('reported fallback stall delivers only the validated prefix with the actual model', async t => {
+  const f = await setup(t);
+  f.app.provider.postOutputToolIdleMs = 50;
+  const prefix = 'Synthetic prefix.\n';
+  f.app.provider.openTurn = () => ({ events: (async function* () {
+    yield fallbackFrame(prefix + '```tool_call\n{"name":"fixture_lookup","arguments":', { complete: false });
+    await new Promise(() => {});
+  })(), cancel() {} });
+  const r = await f.api('/v1/chat/completions', { method: 'POST', body: { ...neonInput, tools, stream: true } });
+  assert.equal(r.status, 200);
+  const wire = await r.text();
+  const events = wire.split(/\r?\n/).filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)));
+  assert.equal(events.map(e => e.choices?.[0]?.delta?.content ?? '').join(''), prefix);
+  const end = events.at(-1);
+  assert.equal(end.model, 'gemini-hydrogen');
+  assert.equal(end.model_downgraded, true);
+  assert.equal(end.incomplete, true);
+  assert.equal(end.incomplete_details.code, 'NATIVE_TURN_TIMEOUT');
+  assert.doesNotMatch(wire, /tool_call|fixture_lookup/);
+});
+
+test('reported fallback does not repeat the prefix when a validated tool turn is interrupted', async () => {
+  const { createResponseDelivery } = await import('../src/gateway/response-delivery.mjs');
+  const chunks = [];
+  const sink = { writeHead() { this.headersSent = true; }, write(chunk) { chunks.push(chunk); return true; }, end() { this.writableEnded = true; }, off() {}, once() {} };
+  const delivery = createResponseDelivery(sink, { stream: true, route: 'chat', model: 'gemini-neon', deferEmptyStart: true, keepaliveHeadersDelayMs: 0, keepaliveMs: 0 });
+  const response = { model: HYDROGEN, requestedModel: 'gemini-neon', modelDowngraded: true };
+  const call = { id: 'call_synthetic', type: 'function', function: { name: 'fixture_lookup', arguments: '{"key":"x"}' } };
+  const prefix = ' \n';
+  await delivery.accept({ content: prefix, response });
+  await delivery.accept({ call, response });
+  assert.equal(await delivery.interrupt({ code: 'NATIVE_TURN_TIMEOUT', status: 504, partialResult: { ...response, content: prefix, calls: [call] } }), true);
+  const events = chunks.join('').split(/\r?\n/).filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)));
+  assert.equal(events.map(e => e.choices?.[0]?.delta?.content ?? '').join(''), prefix);
+  assert.equal(events.at(-1).model, HYDROGEN);
+  assert.equal(events.at(-1).incomplete, true);
+});
+
+test('default Neon fallback remains separate from Neon account verification and success counts', async t => {
+  const f = await setup(t);
+  providerEvents(f, [fallbackFrame('Synthetic fallback'), nativeEnd]);
+  const normal = await f.api('/v1/chat/completions', { method: 'POST', body: neonInput });
+  assert.equal(normal.status, 200);
+  assert.equal((await normal.json()).model, HYDROGEN);
+  const o = f.app.overview();
+  assert.equal(o.requests[0].actualModel, HYDROGEN);
+  assert.equal(o.requests[0].modelDowngraded, true);
+  assert.equal(o.modelTelemetry.byModel['gemini-neon'].successes, 0);
+  assert.equal(o.modelTelemetry.byModel['gemini-neon'].reportedDowngrades, 1);
+  assert.equal(f.app.accounts.list()[0].modelStates['gemini-neon'].state, 'unverified');
+  assert.equal(f.app.pool.available('gemini-neon').length, 1);
+
+  const testAccount = await f.request('/admin/api/accounts/acc-0/test', {
+    method: 'POST', headers: { Cookie: f.cookie, Origin: f.base, 'X-CSRF-Token': f.csrf }, body: { model: 'gemini-neon' },
+  });
+  assert.equal(testAccount.status, 502);
+  assert.equal((await testAccount.json()).error.code, 'MODEL_DOWNGRADE_REJECTED');
+});
+
+test('public Chat and Responses reject the removed strict request option before generation', async t => {
+  const f = await setup(t);
+  for (const route of ['chat/completions', 'responses']) {
+    const body = route === 'responses' ? { model: 'gemini-neon', input: 'Synthetic' } : neonInput;
+    const response = await f.api(`/v1/${route}`, { method: 'POST', body: { ...body, require_requested_model: true } });
+    assert.equal(response.status, 400);
+    const { error } = await response.json();
+    assert.equal(error.code, 'UNSUPPORTED_PARAMETER');
+    assert.equal(error.param, 'require_requested_model');
+  }
+  assert.equal(f.seen.length, 0);
+});
+
 test('Neon=3/Carbon=8/Hydrogen=1/Lite=6 with temporary gemini-argon alias; retired gemini-flash is rejected; defaults and numeric/effort controls stay explicit', async t => {
   assert.deepEqual(NATIVE_MODELS, ['gemini-neon', 'gemini-carbon', HYDROGEN, 'gemini-flash-lite']);
   assert.deepEqual(MODEL_MODES, { 'gemini-neon': 3, 'gemini-carbon': 8, [HYDROGEN]: 1, 'gemini-flash-lite': 6 });

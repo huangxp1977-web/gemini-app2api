@@ -560,6 +560,8 @@ test('admin confirmation excludes only Neon and preserves other model availabili
   assert.equal(f.app.pool.available('gemini-neon').some(a => a.id === 'acc-0'), false);
   assert.equal(f.app.pool.available('gemini-carbon').some(a => a.id === 'acc-0'), true);
   assert.equal(f.app.pool.available('gemini-hydrogen').some(a => a.id === 'acc-0'), true);
+  const models = f.app.accounts.list().find(a => a.id === 'acc-0').modelStates;
+  assert.equal(models['gemini-neon'].errorCode, 'MODEL_DOWNGRADE_REJECTED');
 });
 
 test('Pool and HTTP keep Carbon off confirmed Free/Plus/Pro accounts, route it to Ultra, and record mode 8 with Carbon attribution', async t => {

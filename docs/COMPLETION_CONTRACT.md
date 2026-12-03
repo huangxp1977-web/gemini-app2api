@@ -47,6 +47,8 @@ This is intentionally narrower than "the answer is factually correct" or "the us
 
 ## 2. Contract violations (separate from incompleteness)
 
+For an ordinary Neon turn with a verified Hydrogen fallback, the model field identifies the actual model. `requested_model` and `model_downgraded` disclose the substitution. An accepted substitution is not completion evidence: a response that stalls still follows the existing incomplete-output rules. Once a streaming model-bearing event is sent, neither its model label nor its output may be replaced with another model's generation.
+
 Regardless of whether upstream generation succeeded or failed, the gateway must never:
 
 1. instruct an automated caller to blindly retry the identical failed request as a recovery answer;

@@ -42,6 +42,7 @@ export const textFrame = (
       : mode === 8
         ? "Used 4 Carbon High model"
         : null,
+  downgradeReason = 0,
 ) =>
   m(
     1003,
@@ -54,7 +55,7 @@ export const textFrame = (
         ...(typeof attribution === "string"
           ? [m(30, Buffer.from(attribution))]
           : []),
-        v(31, 0),
+        v(31, downgradeReason),
         v(41, mode),
         v(42, thinking),
       ]),
@@ -164,6 +165,7 @@ export async function fixture({
                       : frameMode === 8
                         ? "Used 4 Carbon High model"
                         : null,
+                next.downgradeReason ?? 0,
               ),
             };
             yield {

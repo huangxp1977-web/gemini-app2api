@@ -1,7 +1,7 @@
 // OpenAI-format delivery: text is forwarded while generation is in progress.
 // A downstream 200 is not a claim that an interrupted response completed.
 import crypto from 'node:crypto';
-import { writeChatResponse, writeResponsesResponse, toChatAnnotations } from '../openai-contract.mjs';
+import { writeChatResponse, writeResponsesResponse, toChatAnnotations, reportedModelFallback } from '../openai-contract.mjs';
 import { protocolError as fault } from '../tool-protocol.mjs';
 import { responsesCallFields, RESPONSE_TOOL_IDENTITIES } from '../responses-tool-namespaces.mjs';
 import { toResponsesUsage, estimateUsage as estimateTokenUsage } from '../openai-usage.mjs';
@@ -212,11 +212,11 @@ export function createResponseDelivery(res, { route = 'chat', stream = false, in
     armKeepalive();
   };
   const responseId = () => meta.id.startsWith('resp_') ? meta.id : 'resp_' + meta.id.replace(/^chatcmpl-/, '');
-  const chatBase = () => ({ id: meta.id, object: 'chat.completion.chunk', created: meta.created, model: meta.model,
+  const chatBase = () => ({ id: meta.id, object: 'chat.completion.chunk', created: meta.created, model: meta.model, ...reportedModelFallback(meta),
     ...(meta.requestedReasoningEffort === undefined ? {} : { reasoning_effort: meta.requestedReasoningEffort }) });
   const response = (status, error = null, incompleteDetails = null) => ({ id: responseId(), object: 'response', created_at: meta.created, status,
     error, ...(incompleteDetails ? { incomplete: true } : {}),
-    incomplete_details: incompleteDetails, model: meta.model,
+    incomplete_details: incompleteDetails, model: meta.model, ...reportedModelFallback(meta),
     output: output.map(item => ({ ...item, status: status === 'completed' ? 'completed' : 'incomplete' })),
     usage: status === 'in_progress' ? null : toResponsesUsage(estimateUsage()),
     parallel_tool_calls: parallelToolCalls,
@@ -415,6 +415,7 @@ export function createResponseDelivery(res, { route = 'chat', stream = false, in
     });
     res.incomplete = true;
     if (!stream) {
+      meta = { ...meta, ...partial };
       wirePhase = 'settled';
       (route === 'responses' ? writeResponsesResponse : writeChatResponse)(res, { ...partial, calls: partialCalls, parallelToolCalls, incomplete: true, incompleteDetails: { reason: 'upstream_interrupted', code: detail.code }, outputError: detail });
       if (typeof partial.content === 'string' && partial.content.length > 0) noteFirstPublishedText();
@@ -425,8 +426,9 @@ export function createResponseDelivery(res, { route = 'chat', stream = false, in
     await emitHeld();
     if (route === 'chat') {
       if (usable) {
-        if (content.trim().length === 0 && typeof partial.content === 'string' && partial.content.length > 0) {
-          await sendWire('data: ' + JSON.stringify({ ...chatBase(), choices: [{ index: 0, delta: { content: partial.content }, finish_reason: null }] }) + '\n\n');
+        if (content.trim().length === 0 && typeof partial.content === 'string' && partial.content.startsWith(content)) {
+          // emitHeld() already wrote the accepted prefix, even if it was only whitespace.
+          await emitText(partial.content.slice(publishedLength));
         }
         // End the turn on the content already delivered. A caller that treats an
         // unterminated stream as a failure deletes this text and silently asks the
@@ -479,6 +481,11 @@ export function createResponseDelivery(res, { route = 'chat', stream = false, in
     if (isSettled()) return;
     if (!stream || res.destroyed || res.writableEnded) stopKeepalive();
     delete meta.annotations;
+    if (wirePhase !== 'events_started' && meta.modelDowngraded === true) {
+      meta.model = model;
+      delete meta.modelDowngraded;
+      delete meta.requestedModel;
+    }
     content = ''; calls = []; bytes = 0; publishedLength = 0; publishedBytes = 0; message = null; output.length = 0;
   }
   function attemptDisposition(error) {
@@ -505,6 +512,7 @@ export function createResponseDelivery(res, { route = 'chat', stream = false, in
     get keepaliveOnlyHeaders() { return wirePhase === 'comments_only'; },
     get hasContent() { return content.length > 0 || calls.length > 0; },
     get callCount() { return calls.length; },
+    get reportedDowngrade() { return reportedModelFallback(meta).model_downgraded === true; },
     get publishedBytes() { return publishedBytes; },
     // A fragment, not an empty or quota failure: some text arrived but the
     // caller has seen nothing usable, so replacing it splices nothing.
