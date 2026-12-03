@@ -993,12 +993,13 @@ test('progress-aware idle diagnostics distinguish thought growth, duplicate fram
   assert.ok(Date.now() - duplicateStarted < 350, 'duplicate frames must not extend no-progress timeout');
   assert.match(duplicateWire, /stalled answer/);
 
-  // An open tool fence followed by silence may finish incompletely, but must never release a call.
+  // A real open tool fence may time out, but only the preceding validated text is deliverable.
   f.app.provider.postToolIdleMs = 45;
+  const prefix = 'Preparing a lookup.\n';
   let fenceCancelled = false, releaseFence;
   f.app.provider.openTurn = () => ({
     events: (async function* () {
-      yield { type: 'frame', bytes: makeNativeFrame('```tool_call\\n{"name":"read","arguments":', { complete: false }) };
+      yield { type: 'frame', bytes: makeNativeFrame(prefix + '```tool_call\n{"name":"read","arguments":', { complete: false }) };
       await new Promise(resolve => { releaseFence = resolve; });
     })(),
     cancel() { fenceCancelled = true; releaseFence?.(); },
@@ -1016,14 +1017,15 @@ test('progress-aware idle diagnostics distinguish thought growth, duplicate fram
   const fenceElapsed = Date.now() - fenceStarted;
   assert.equal(fence.status, 200);
   assert.equal(fenceCancelled, true);
-  assert.ok(fenceElapsed >= 30 && fenceElapsed < 220, `incomplete tool fence must terminate near postToolIdleMs (45ms), took ${fenceElapsed}ms`);
+  assert.ok(fenceElapsed >= 80 && fenceElapsed < 250, `incomplete tool fence must use the 90ms generation-idle budget, took ${fenceElapsed}ms`);
   const fencePayloads = fenceWire.split(/\r?\n/)
     .filter(line => line.startsWith('data: {'))
     .map(line => JSON.parse(line.slice(6)));
   const prefixPayload = fencePayloads.find(payload => payload.choices?.[0]?.delta?.content !== undefined);
   const terminalPayload = fencePayloads.find(payload => payload.incomplete === true);
   assert.ok(prefixPayload);
-  assert.equal(prefixPayload.choices[0].delta.content, '```tool_call\\n{"name":"read","arguments":');
+  assert.equal(prefixPayload.choices[0].delta.content, prefix);
+  assert.doesNotMatch(fenceWire, /tool_call|arguments/);
   assert.equal(terminalPayload.choices[0].finish_reason, 'stop');
   assert.equal(terminalPayload.incomplete, true);
   assert.deepEqual(terminalPayload.incomplete_details, { reason: 'upstream_interrupted', code: 'NATIVE_TURN_TIMEOUT' });

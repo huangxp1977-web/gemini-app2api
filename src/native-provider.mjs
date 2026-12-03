@@ -79,14 +79,13 @@ export function selectIdleDeadline(facts, now = Date.now()) {
       ms: facts.postToolIdleMs === null ? null : Math.max(0, facts.postToolIdleMs - elapsed(facts.lastTextProgressAt)),
     };
   }
-  // An unclosed tool fence with no validated call is still a bounded tool tail.
-  // Do not let it fall through to the global timeout, and never release it as a call.
+  // A tool still being generated needs the generation budget, not the short
+  // post-tool grace for a call that is already parsed and waiting to end.
   if (facts.streamingTool && !facts.hasLiveCalls) {
-    const streamingBudget = facts.hasValidatedOutput && facts.postOutputToolIdleMs !== undefined
-      ? facts.postOutputToolIdleMs : facts.postToolIdleMs;
+    const budget = facts.postOutputToolIdleMs === undefined ? facts.postOutputIdleMs : facts.postOutputToolIdleMs;
     return {
       kind: 'post_tool',
-      ms: streamingBudget === null ? null : Math.max(0, streamingBudget - elapsed(facts.lastTextProgressAt)),
+      ms: budget === null ? null : Math.max(0, budget - elapsed(progressAnchor(facts.lastTextProgressAt, facts.lastGenerationProgressAt))),
     };
   }
   if (facts.cleanOutput) {
@@ -468,7 +467,6 @@ export class NativeDirectProvider {
     const requiresNeon = body.model === 'gemini-neon';
     const requiresCarbon = body.model === 'gemini-carbon';
     let rawText = '', frames = 0, received = 0, observedMode = null, observedThinking = null;
-    let boundedIncompleteToolTimeout = false;
     let modelComplete = false, modelCompleteAt = null, lastTextProgressAt = null, lastGenerationProgressAt = null, ended = false, grpc = null, httpStatus = null, downgrade = false, phase = 'auth';
     let thoughtHighWaterBytes = 0, allowThoughtRebase = false;
     let observedFallback = null, downgradeReason = null, observedAttribution = null;
@@ -701,8 +699,6 @@ export class NativeDirectProvider {
       // only falls back to full probe when a pending closing fence lacks trailing LF or !incremental.
       const classifyIdleSnapshot = () => {
         if (!rawText.trim() || ASYNC_DEEP_THINK_PLACEHOLDER_RE.test(rawText)) return { kind: 'none' };
-        const openTool = rawText.indexOf('```tool_call');
-        if (openTool >= 0 && !/\n {0,3}`{3,}[ \t]*(?:\n|$)/.test(rawText.slice(openTool + 12))) return { kind: 'streaming_tool' };
         if (!liveSplitter) return probeFullRawText();
         const state = liveSplitter.state;
         const lastLf = rawText.lastIndexOf('\n');
@@ -723,16 +719,14 @@ export class NativeDirectProvider {
       };
       const nextEventWithIdle = async () => {
         const verified = !downgrade && !outputShape.nativeRefusalPresent && modeMatches(observedMode) && attributionVerified();
-        const incompleteToolTail = rawText.includes('```tool_call') && !/\n {0,3}`{3,}[ \t]*(?:\n|$)/.test(rawText.slice(rawText.indexOf('```tool_call') + 12));
-        const snap = verified && (!liveToolError || incompleteToolTail) ? classifyIdleSnapshot() : { kind: 'none' };
+        const snap = verified && !liveToolError ? classifyIdleSnapshot() : { kind: 'none' };
         const hasParsedCalls = liveCalls.length > 0 || snap.hasCalls === true;
         const awaitingOptionalTool = policy.enabled && policy.choice === 'auto' && !hasParsedCalls;
         const { kind: idleKind, ms: idleMs } = selectIdleDeadline({
           verified,
           hasText: rawText.trim().length > 0,
-          hasLiveToolError: Boolean(liveToolError) && snap.kind !== 'streaming_tool',
+          hasLiveToolError: Boolean(liveToolError),
           hasClosedToolError: snap.kind === 'closed_tool_error',
-          hasValidatedOutput: liveContent.trim().length > 0,
           modelComplete,
           hasLiveCalls: hasParsedCalls,
           streamingTool: snap.kind === 'streaming_tool',
@@ -800,11 +794,9 @@ export class NativeDirectProvider {
           });
           try { turn?.cancel(); } catch {}
           const idleError = protocolError('NATIVE_TURN_TIMEOUT', 504);
-          if (idleKind === 'post_tool' && item.verified && liveCalls.length === 0 && finalSnap.kind === 'streaming_tool') {
-            boundedIncompleteToolTimeout = true;
+          if (idleKind === 'post_tool' && item.verified && finalSnap.kind === 'streaming_tool' && publishedContent.trim()) {
+            // Keep only text already accepted by the splitter, never the open tool block.
             idleError.postOutputIdleStall = true;
-            liveToolError = null;
-            if (incremental && publishedContent.length < rawText.length) publishedContent = rawText;
           }
           if (idleKind === 'post_tool' && item.verified && (liveCalls.length > 0 || finalSnap.hasCalls === true)) {
             idleError.postToolIdleStall = true;
@@ -1148,11 +1140,6 @@ export class NativeDirectProvider {
         }
       }
       const safe = safeFailure(error);
-      if (incremental && boundedIncompleteToolTimeout && safe.code === 'NATIVE_TURN_TIMEOUT' && modeVerified && rawText.includes('```tool_call') && liveCalls.length === 0) {
-        safe.postOutputIdleStall = true;
-        safe.partialResult = { ...identity, content: rawText, calls: [], thinkingLevel: observedThinking,
-          resolvedModeCategory: observedMode, ...(observedAttribution !== null ? { attribution: observedAttribution } : {}) };
-      }
       if (!modeVerified) safe.unverifiedOutput = true;
       note('provider_failure', { code: safe.code });
       let transport = {};

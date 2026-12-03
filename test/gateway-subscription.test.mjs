@@ -474,7 +474,7 @@ test('confirmed model ineligibility persists atomically per model and a later pr
   assert.deepEqual(blocked.providerStates['gemini-neon'], {
     state: 'confirmed_ineligible',
     checkedAt: now,
-    code: 'MODEL_DOWNGRADE_REJECTED',
+    errorCode: 'MODEL_DOWNGRADE_REJECTED',
   });
   const persisted = JSON.parse(fs.readFileSync(f.store.file)).accounts[0].providerStates;
   assert.deepEqual(persisted, blocked.providerStates);
